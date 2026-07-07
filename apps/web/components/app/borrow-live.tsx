@@ -758,6 +758,34 @@ function ManageModal({
   const addSelected = addOptions.find((o) => o.token === addToken) ?? addOptions[0]!;
   const addWalletMax = collateralByToken(balances, addToken)?.amount ?? 0;
 
+  // Withdraw-collateral asset picker. You can only pull out what the account holds, so the options
+  // come from the account's own basket (each with its held amount as the max); a single-collateral
+  // account has one asset. Decimals are resolved from the market's collateral list, else the primary.
+  const withdrawOptions =
+    account.collaterals && account.collaterals.length > 0
+      ? account.collaterals.map((col) => ({
+          token: col.token,
+          symbol: col.symbol,
+          decimals:
+            account.market?.collaterals?.find(
+              (m) => m.collateralToken.toLowerCase() === col.token.toLowerCase(),
+            )?.decimals ?? account.collateralDecimals,
+          max: col.amount,
+        }))
+      : [
+          {
+            token: account.collateralToken,
+            symbol: account.symbol,
+            decimals: account.collateralDecimals,
+            max: account.collateral,
+          },
+        ];
+  const [withToken, setWithToken] = useState<`0x${string}`>(
+    withdrawOptions.find((o) => o.token.toLowerCase() === account.collateralToken.toLowerCase())
+      ?.token ?? withdrawOptions[0]!.token,
+  );
+  const withSelected = withdrawOptions.find((o) => o.token === withToken) ?? withdrawOptions[0]!;
+
   const phase = actions.phase;
   const busy =
     phase === "approving" ||
@@ -806,9 +834,10 @@ function ManageModal({
     },
     withdraw: {
       title: "Withdraw collateral",
-      unit: symbol,
-      max: account.collateral,
-      run: () => actions.withdrawCollateral(account.account, amt),
+      unit: withSelected.symbol,
+      max: withSelected.max,
+      run: () =>
+        actions.withdrawCollateral(account.account, amt, withSelected.token, withSelected.decimals),
     },
     close: {
       title: "Close account",
@@ -817,8 +846,17 @@ function ManageModal({
     },
   };
   const c = config[kind];
+  // Asset picker for basket accounts: add chooses from the market's collaterals, withdraw from what
+  // the account holds. Only the token/symbol are read here, so both option shapes work.
+  const picker =
+    kind === "add"
+      ? { options: addOptions, token: addToken, setToken: setAddToken }
+      : kind === "withdraw"
+        ? { options: withdrawOptions, token: withToken, setToken: setWithToken }
+        : null;
   const isClose = kind === "close";
-  const isToken = c.unit === symbol;
+  // A token amount for add/withdraw (any collateral symbol); USDC actions and close are not.
+  const isToken = c.unit !== "USDC" && c.unit !== "";
   const valid = isClose || (amt > 0 && (c.max === undefined || amt <= c.max));
   const overMax = !isClose && c.max !== undefined && amt > c.max;
 
@@ -850,21 +888,21 @@ function ManageModal({
           </p>
         ) : (
           <div className="rounded-2xl border border-hair bg-off p-4">
-            {kind === "add" && addOptions.length > 1 && (
+            {picker && picker.options.length > 1 && (
               <div className="mb-3 border-b border-hair pb-3">
                 <div className="mb-1.5 font-mono text-[10.5px] uppercase tracking-[0.16em] text-ink-m">
                   Asset
                 </div>
                 <div className="flex gap-2">
-                  {addOptions.map((o) => {
-                    const active = o.token === addToken;
+                  {picker.options.map((o) => {
+                    const active = o.token === picker.token;
                     return (
                       <button
                         key={o.token}
                         type="button"
                         disabled={busy}
                         onClick={() => {
-                          setAddToken(o.token);
+                          picker.setToken(o.token);
                           setRaw("");
                         }}
                         className={`flex-1 rounded-lg border px-3 py-2 text-[13px] font-semibold transition-colors ${

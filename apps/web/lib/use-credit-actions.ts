@@ -52,7 +52,12 @@ export interface CreditActions {
     token?: `0x${string}`,
     decimals?: number,
   ) => Promise<void>;
-  withdrawCollateral: (account: `0x${string}`, amount: number) => Promise<void>;
+  withdrawCollateral: (
+    account: `0x${string}`,
+    amount: number,
+    token?: `0x${string}`,
+    decimals?: number,
+  ) => Promise<void>;
   lever: (account: `0x${string}`, amountUsdc: number) => Promise<void>;
   close: (account: `0x${string}`) => Promise<void>;
   reset: () => void;
@@ -186,17 +191,35 @@ export function useCreditActions(
     [facade, send],
   );
 
+  // withdrawCollateral returns collateral to the wallet (no approval — it pushes out, not pulls in).
+  // With no token it withdraws the market's primary collateral; a basket account passes a specific
+  // registered collateral (and its decimals) to pull that asset out via the token overload. Called on
+  // the credit manager directly (the owner is authorized), mirroring addCollateral.
   const withdrawCollateral = useCallback(
-    async (account: `0x${string}`, amount: number) => {
-      if (!facade || !address) return;
-      await send("withdrawing", {
-        address: facade,
-        abi: creditFacadeAbi,
-        functionName: "withdrawCollateral",
-        args: [account, parseUnits(amount.toString(), collateralDecimals), address],
-      });
+    async (account: `0x${string}`, amount: number, token?: `0x${string}`, decimals?: number) => {
+      if (!creditManager || !address || !collateral) return;
+      const tokenAddr = token ?? collateral;
+      const dec = decimals ?? collateralDecimals;
+      const isPrimary = tokenAddr.toLowerCase() === collateral.toLowerCase();
+      const amountWei = parseUnits(amount.toString(), dec);
+      await send(
+        "withdrawing",
+        isPrimary
+          ? {
+              address: creditManager,
+              abi: creditManagerAbi,
+              functionName: "withdrawCollateral",
+              args: [account, amountWei, address],
+            }
+          : {
+              address: creditManager,
+              abi: creditManagerAbi,
+              functionName: "withdrawCollateral",
+              args: [account, tokenAddr, amountWei, address],
+            },
+      );
     },
-    [facade, address, collateralDecimals, send],
+    [creditManager, address, collateral, collateralDecimals, send],
   );
 
   // Lever up: swap the account's drawn USDC into collateral through the whitelisted adapter, batched
