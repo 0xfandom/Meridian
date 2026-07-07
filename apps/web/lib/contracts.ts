@@ -51,11 +51,13 @@ export const POOL_FEE = 500; // the local DEX fee tier the seed/deploy use
 // for the demo. Real token deployments do not have this, so the faucet is local-only.
 export const faucetAbi = parseAbi(["function mint(address to, uint256 amount)"]);
 
-// addCollateral is not on the facade; the owner calls the credit manager directly (it pulls the
-// collateral from the caller, so the manager is the approval target). The single-arg overload tops up
-// the market's primary collateral; the token overload tops up any registered collateral of a basket
-// market, so the UI can let the owner choose which asset to add.
+// addCollateral and withdrawCollateral are called on the credit manager directly by the owner. The
+// primary overload targets the market's primary collateral; the token overload targets any registered
+// collateral of a basket market, so the UI can let the owner choose which asset to add or withdraw.
+// (add pulls from the wallet, so the manager is the approval target; withdraw pushes back to `to`.)
 export const creditManagerAbi = parseAbi([
   "function addCollateral(address account, uint256 amount)",
   "function addCollateral(address account, address token, uint256 amount)",
+  "function withdrawCollateral(address account, uint256 amount, address to)",
+  "function withdrawCollateral(address account, address token, uint256 amount, address to)",
 ]);
