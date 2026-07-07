@@ -983,6 +983,8 @@ function OpenAccountCard() {
   const [selectedToken, setSelectedToken] = useState<string | undefined>(undefined);
   const [collateralRaw, setCollateralRaw] = useState("");
   const [borrowRaw, setBorrowRaw] = useState("");
+  // Per-asset amounts for the extra collaterals of a basket market, keyed by token address.
+  const [extraRaw, setExtraRaw] = useState<Record<string, string>>({});
 
   // Default the selected market to the first one once markets resolve.
   useEffect(() => {
@@ -1000,8 +1002,34 @@ function OpenAccountCard() {
   const walletCollateral = collateralByToken(balances, market?.collateralToken)?.amount ?? 0;
   const collateral = parseFloat(collateralRaw) || 0;
   const borrow = parseFloat(borrowRaw) || 0;
+
+  // A basket market lists several collaterals; the primary uses the field above, the rest get their
+  // own inputs and are posted alongside it in one open call. The primary's own symbol (not the market
+  // label, which may read "BASKET") labels the main field.
+  const primarySymbol =
+    market?.collaterals?.find(
+      (col) => col.collateralToken.toLowerCase() === market.collateralToken.toLowerCase(),
+    )?.symbol ?? symbol;
+  const basketExtras =
+    market?.collaterals && market.collaterals.length > 1
+      ? market.collaterals.filter(
+          (col) => col.collateralToken.toLowerCase() !== market.collateralToken.toLowerCase(),
+        )
+      : [];
+  const extras = basketExtras.map((col) => ({
+    token: col.collateralToken as `0x${string}`,
+    symbol: col.symbol,
+    decimals: col.decimals,
+    price: Number(col.priceUsdc) / 1e6,
+    amount: parseFloat(extraRaw[col.collateralToken] ?? "") || 0,
+    walletMax: collateralByToken(balances, col.collateralToken as `0x${string}`)?.amount ?? 0,
+  }));
+  const postedExtras = extras.filter((e) => e.amount > 0);
+  const extraValue = postedExtras.reduce((sum, e) => sum + e.amount * e.price, 0);
+  const extrasValid = extras.every((e) => e.amount <= e.walletMax);
+
   const validCollateral = collateral > 0 && collateral <= walletCollateral;
-  const valid = Boolean(market) && validCollateral && borrow >= 0;
+  const valid = Boolean(market) && validCollateral && borrow >= 0 && extrasValid;
 
   const phase = actions.phase;
   const busy = phase === "approving" || phase === "opening";
@@ -1019,6 +1047,7 @@ function OpenAccountCard() {
   const selectMarket = (token: string) => {
     setSelectedToken(token);
     setCollateralRaw("");
+    setExtraRaw({});
     actions.reset();
   };
 
@@ -1067,13 +1096,24 @@ function OpenAccountCard() {
         </div>
 
         <Field
-          label={`Collateral (${symbol || "—"})`}
+          label={`Collateral (${primarySymbol || "—"})`}
           aside={`Wallet: ${walletCollateral.toFixed(4)}`}
           value={collateralRaw}
           onChange={setCollateralRaw}
           onMax={() => setCollateralRaw(String(walletCollateral))}
           disabled={busy || !market}
         />
+        {extras.map((e) => (
+          <Field
+            key={e.token}
+            label={`Add ${e.symbol} (optional)`}
+            aside={`Wallet: ${e.walletMax.toFixed(4)}`}
+            value={extraRaw[e.token] ?? ""}
+            onChange={(v) => setExtraRaw((prev) => ({ ...prev, [e.token]: v }))}
+            onMax={() => setExtraRaw((prev) => ({ ...prev, [e.token]: String(e.walletMax) }))}
+            disabled={busy || !market}
+          />
+        ))}
         <Field
           label="Borrow (USDC)"
           aside="Drawn from the pool"
@@ -1083,12 +1123,31 @@ function OpenAccountCard() {
         />
 
         {collateral > walletCollateral && (
-          <p className="font-mono text-[12px] text-red">Exceeds wallet {symbol} balance.</p>
+          <p className="font-mono text-[12px] text-red">Exceeds wallet {primarySymbol} balance.</p>
         )}
+        {extras
+          .filter((e) => e.amount > e.walletMax)
+          .map((e) => (
+            <p key={e.token} className="font-mono text-[12px] text-red">
+              Exceeds wallet {e.symbol} balance.
+            </p>
+          ))}
 
         <button
           disabled={!valid || busy}
-          onClick={() => void actions.open(collateral, borrow)}
+          onClick={() =>
+            void actions.open(
+              collateral,
+              borrow,
+              postedExtras.length
+                ? postedExtras.map((e) => ({
+                    token: e.token,
+                    amount: e.amount,
+                    decimals: e.decimals,
+                  }))
+                : undefined,
+            )
+          }
           className="mt-1 w-full rounded-full bg-ink py-3.5 text-[15px] font-semibold text-white transition-colors hover:bg-red disabled:cursor-not-allowed disabled:bg-hair disabled:text-ink-f"
         >
           {phaseLabel}
@@ -1117,8 +1176,9 @@ function OpenAccountCard() {
         <Estimate
           collateral={collateral}
           borrow={borrow}
-          symbol={symbol || "collateral"}
+          symbol={primarySymbol || "collateral"}
           price={price}
+          extraValue={extraValue}
         />
       </div>
     </div>
@@ -1130,15 +1190,18 @@ function Estimate({
   borrow,
   symbol,
   price,
+  extraValue = 0,
 }: {
   collateral: number;
   borrow: number;
   symbol: string;
   price: number;
+  extraValue?: number;
 }) {
   // A pre-open guide only: the borrowed USDC stays in the account, so equity is the collateral value
   // and gross exposure is collateral value + the drawn USDC. The contract enforces the real check.
-  const collateralValue = collateral * price;
+  // extraValue folds in any basket collateral posted alongside the primary.
+  const collateralValue = collateral * price + extraValue;
   const positionValue = collateralValue + borrow;
   const leverage = collateralValue > 0 ? positionValue / collateralValue : 1;
   const equityPct = positionValue > 0 ? (collateralValue / positionValue) * 100 : 100;

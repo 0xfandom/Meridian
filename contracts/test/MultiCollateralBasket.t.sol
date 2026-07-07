@@ -202,6 +202,49 @@ contract MultiCollateralBasketTest is Test {
         assertGt(cm.calcHealthFactor(account), 1e18);
     }
 
+    function test_OpenBasketAtomicallyPostsEveryCollateral() public {
+        // Open a three-asset basket in a single call: 100 WETH primary + 50 LINK + 2 WBTC, 800 drawn.
+        CreditManager.CollateralIn[] memory extra = new CreditManager.CollateralIn[](2);
+        extra[0] = CreditManager.CollateralIn(address(link), 50e18);
+        extra[1] = CreditManager.CollateralIn(address(wbtc), 2e8);
+
+        vm.prank(borrower);
+        address account = cm.openCreditAccount(100e18, 800e18, borrower, extra);
+
+        // Every asset landed in the account and the debt was drawn.
+        assertEq(weth.balanceOf(account), 100e18);
+        assertEq(link.balanceOf(account), 50e18);
+        assertEq(wbtc.balanceOf(account), 2e8);
+        assertEq(usd.balanceOf(account), 800e18);
+        // Same basket as the step-by-step _openBasket, so the same health factor.
+        assertEq(cm.calcHealthFactor(account), 1.4625e18);
+    }
+
+    function test_OpenBasketLeaningOnExtrasOpensInOneCall() public {
+        // The primary alone (1 WETH = $2, LT 0.85 -> $1.70) cannot back a 300 USD draw, but the full
+        // basket can. The single end-of-call health check lets it open where a primary-only open would
+        // revert mid-way.
+        CreditManager.CollateralIn[] memory extra = new CreditManager.CollateralIn[](1);
+        extra[0] = CreditManager.CollateralIn(address(wbtc), 5e8); // $500, LT 0.60 -> $300
+
+        vm.prank(borrower);
+        address account = cm.openCreditAccount(1e18, 300e18, borrower, extra);
+        assertGt(cm.calcHealthFactor(account), 1e18);
+    }
+
+    function test_OpenBasketWithUnregisteredCollateralReverts() public {
+        MockERC20 stray = new MockERC20("Stray", "STRAY", 18);
+        stray.mint(borrower, 10e18);
+        vm.prank(borrower);
+        stray.approve(address(cm), type(uint256).max);
+
+        CreditManager.CollateralIn[] memory extra = new CreditManager.CollateralIn[](1);
+        extra[0] = CreditManager.CollateralIn(address(stray), 10e18);
+        vm.prank(borrower);
+        vm.expectRevert(abi.encodeWithSelector(CreditManager.NotCollateral.selector, address(stray)));
+        cm.openCreditAccount(1e18, 0, borrower, extra);
+    }
+
     function test_AddingUnregisteredCollateralReverts() public {
         address account = _openBasket();
         MockERC20 stray = new MockERC20("Stray", "STRAY", 18);

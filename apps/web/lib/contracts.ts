@@ -33,6 +33,7 @@ export const poolAbi = parseAbi([
 // manager applies one health check at the end and gates each call on the whitelist.
 export const creditFacadeAbi = parseAbi([
   "function openCreditAccount(uint256 collateral, uint256 borrow) returns (address account)",
+  "function openCreditAccount(uint256 collateral, uint256 borrow, (address token, uint256 amount)[] extra) returns (address account)",
   "function increaseDebt(address account, uint256 amount)",
   "function decreaseDebt(address account, uint256 amount)",
   "function withdrawCollateral(address account, uint256 amount, address to)",
