@@ -23,6 +23,15 @@ contract CreditFacade {
         return creditManager.openCreditAccount(collateral, borrow, msg.sender);
     }
 
+    /// @notice Opens an account for the caller posting the primary collateral plus a basket of extra
+    ///         registered collaterals, drawing `borrow` in the same call.
+    function openCreditAccount(uint256 collateral, uint256 borrow, CreditManager.CollateralIn[] calldata extra)
+        external
+        returns (address account)
+    {
+        return creditManager.openCreditAccount(collateral, borrow, msg.sender, extra);
+    }
+
     /// @notice Closes the caller's account, repaying debt and returning remaining assets.
     function closeCreditAccount(address account) external {
         _onlyAccountOwner(account);

@@ -78,6 +78,13 @@ contract CreditManager is Ownable, ReentrancyGuard, ILiquidationTarget {
         bytes callData;
     }
 
+    /// @notice One extra collateral posted when opening a basket account: a registered token and the
+    ///         amount to pull from the opener alongside the primary collateral.
+    struct CollateralIn {
+        address token;
+        uint256 amount;
+    }
+
     event OpenAccount(address indexed account, address indexed owner, uint256 collateral, uint256 borrowed);
     event Multicall(address indexed account, uint256 calls);
     event CloseAccount(address indexed account, address indexed owner);
@@ -241,11 +248,41 @@ contract CreditManager is Ownable, ReentrancyGuard, ILiquidationTarget {
     //                              Lifecycle                                //
     // --------------------------------------------------------------------- //
 
-    /// @notice Clones an account for `onBehalf`, pulls collateral, and draws `borrowAmount`.
+    /// @notice Clones an account for `onBehalf`, pulls the primary collateral, and draws `borrowAmount`.
     function openCreditAccount(uint256 collateralAmount, uint256 borrowAmount, address onBehalf)
         external
         nonReentrant
         whenNotPaused
+        returns (address account)
+    {
+        account = _open(collateralAmount, borrowAmount, onBehalf);
+        _requireHealthy(account);
+    }
+
+    /// @notice Opens an account posting the primary collateral plus a basket of extra registered
+    ///         collaterals, drawing `borrowAmount`, with a single health check once every asset is in.
+    /// @dev The health check runs after the whole basket is posted, so a position that leans on the
+    ///      extras (not the primary alone) can open in one transaction.
+    function openCreditAccount(
+        uint256 collateralAmount,
+        uint256 borrowAmount,
+        address onBehalf,
+        CollateralIn[] calldata extra
+    ) external nonReentrant whenNotPaused returns (address account) {
+        account = _open(collateralAmount, borrowAmount, onBehalf);
+        uint256 len = extra.length;
+        for (uint256 i = 0; i < len; i++) {
+            address token = extra[i].token;
+            if (!isCollateral[token]) revert NotCollateral(token);
+            if (extra[i].amount > 0) IERC20(token).safeTransferFrom(onBehalf, account, extra[i].amount);
+        }
+        _requireHealthy(account);
+    }
+
+    /// @dev Shared open path: clone, post the primary collateral, draw credit, emit. The caller adds
+    ///      any extra basket collateral and then runs the health check, so this leaves health unchecked.
+    function _open(uint256 collateralAmount, uint256 borrowAmount, address onBehalf)
+        internal
         returns (address account)
     {
         if (onBehalf == address(0)) revert ZeroAddress();
@@ -267,7 +304,6 @@ contract CreditManager is Ownable, ReentrancyGuard, ILiquidationTarget {
             pool.borrow(borrowAmount, account);
         }
 
-        _requireHealthy(account);
         emit OpenAccount(account, onBehalf, collateralAmount, borrowAmount);
     }
 

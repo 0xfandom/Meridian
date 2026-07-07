@@ -43,7 +43,11 @@ export interface CreditActions {
   phase: CreditPhase;
   error?: string;
   txHash?: `0x${string}`;
-  open: (collateralAmount: number, borrowUsdc: number) => Promise<void>;
+  open: (
+    collateralAmount: number,
+    borrowUsdc: number,
+    extras?: { token: `0x${string}`; amount: number; decimals: number }[],
+  ) => Promise<void>;
   borrow: (account: `0x${string}`, amountUsdc: number) => Promise<void>;
   repay: (account: `0x${string}`, amountUsdc: number) => Promise<void>;
   addCollateral: (
@@ -89,37 +93,59 @@ export function useCreditActions(
     setTxHash(undefined);
   }, []);
 
+  // Opens an account. With no extras it posts the market's primary collateral; a basket market can
+  // also post extra registered collaterals, pulled in the same open call via the facade's basket
+  // overload. The credit manager pulls every posted token, so each is approved to the manager first.
   const open = useCallback(
-    async (collateralAmount: number, borrowUsdc: number) => {
+    async (
+      collateralAmount: number,
+      borrowUsdc: number,
+      extras?: { token: `0x${string}`; amount: number; decimals: number }[],
+    ) => {
       if (!address || !collateral || !creditManager || !facade || !publicClient) return;
       const collateralWei = parseUnits(collateralAmount.toString(), collateralDecimals);
       const borrow = parseUnits(borrowUsdc.toString(), USDC_DECIMALS);
+      const posted = (extras ?? [])
+        .map((e) => ({ token: e.token, amount: parseUnits(e.amount.toString(), e.decimals) }))
+        .filter((e) => e.amount > 0n);
       try {
         setError(undefined);
-        // The credit manager pulls the collateral, so the borrower approves it (not the facade).
-        const allowance = await publicClient.readContract({
-          address: collateral,
-          abi: erc20Abi,
-          functionName: "allowance",
-          args: [address, creditManager],
-        });
-        if (allowance < collateralWei) {
-          setPhase("approving");
-          const approveHash = await writeContractAsync({
-            address: collateral,
+        // Approve the manager for the primary and every extra collateral it will pull.
+        const toApprove =
+          collateralWei > 0n ? [{ token: collateral, amount: collateralWei }, ...posted] : posted;
+        for (const ap of toApprove) {
+          const allowance = await publicClient.readContract({
+            address: ap.token,
             abi: erc20Abi,
-            functionName: "approve",
-            args: [creditManager, collateralWei],
+            functionName: "allowance",
+            args: [address, creditManager],
           });
-          await publicClient.waitForTransactionReceipt({ hash: approveHash });
+          if (allowance < ap.amount) {
+            setPhase("approving");
+            const approveHash = await writeContractAsync({
+              address: ap.token,
+              abi: erc20Abi,
+              functionName: "approve",
+              args: [creditManager, ap.amount],
+            });
+            await publicClient.waitForTransactionReceipt({ hash: approveHash });
+          }
         }
         setPhase("opening");
-        const hash = await writeContractAsync({
-          address: facade,
-          abi: creditFacadeAbi,
-          functionName: "openCreditAccount",
-          args: [collateralWei, borrow],
-        });
+        const hash =
+          posted.length > 0
+            ? await writeContractAsync({
+                address: facade,
+                abi: creditFacadeAbi,
+                functionName: "openCreditAccount",
+                args: [collateralWei, borrow, posted],
+              })
+            : await writeContractAsync({
+                address: facade,
+                abi: creditFacadeAbi,
+                functionName: "openCreditAccount",
+                args: [collateralWei, borrow],
+              });
         setTxHash(hash);
         await publicClient.waitForTransactionReceipt({ hash });
         setPhase("success");
